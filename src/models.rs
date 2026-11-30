@@ -969,6 +969,9 @@ pub struct DependencyGraph {
   /// Versions to hold packages at, without requesting them
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pins: Vec<String>,
+  /// Packages already met outside the index, never resolved
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  provided: Vec<String>,
 }
 
 impl DependencyGraph {
@@ -981,7 +984,30 @@ impl DependencyGraph {
     Self {
       install_packages,
       pins: Vec::new(),
+      provided: Vec::new(),
     }
+  }
+
+  /// Treats the `Owner-Name` packages as already present, such as local
+  /// packages installed from a zip. Resolution that reaches one stops there: it
+  /// is not downloaded, its dependencies are not followed, and it is never
+  /// unresolved, whatever the index holds.
+  ///
+  /// ```
+  /// use thunderstore_engine::models::{DependencyGraph, Package, PackageIndex};
+  ///
+  /// let empty: PackageIndex = Vec::<Package>::new().into();
+  /// let report = DependencyGraph::new(vec!["Local-Build".to_string()])
+  ///   .provided(["Local-Build".to_string()])
+  ///   .resolve_report(&empty);
+  ///
+  /// assert!(report.urls.is_empty());
+  /// assert!(report.unresolved.is_empty());
+  /// ```
+  pub fn provided(mut self, provided: impl IntoIterator<Item = String>) -> Self {
+    self.provided.extend(provided);
+
+    self
   }
 
   /// Holds packages at `Owner-Name-Version` if resolution reaches them.
@@ -1054,6 +1080,10 @@ impl DependencyGraph {
       };
 
       let item = crate::util::full_name_prefix(&item).to_string();
+
+      if self.provided.contains(&item) {
+        continue;
+      }
 
       let Some(&pkg_idx) = name_index.get(&item) else {
         tracing::warn!(
@@ -2792,6 +2822,28 @@ mod tests {
       ]
     );
     assert_eq!(sorted_keys(&report.urls), ["Owner2-ModB-1.0.0.zip"]);
+  }
+
+  #[test]
+  fn test_resolve_stops_at_a_provided_package() {
+    let report = DependencyGraph::new(vec!["Owner2-ModB".to_string()])
+      .provided(["Owner1-ModA".to_string()])
+      .resolve_report(&pinning_index());
+
+    assert!(report.unresolved.is_empty());
+    assert_eq!(sorted_keys(&report.urls), ["Owner2-ModB-1.0.0.zip"]);
+  }
+
+  #[test]
+  fn test_resolve_treats_a_provided_package_the_index_lacks_as_met() {
+    let interned: PackageIndex = vec![create_test_package("ModA", "Owner1", "1.0.0")].into();
+
+    let report = DependencyGraph::new(vec!["Owner1-ModA".to_string(), "Local-Build".to_string()])
+      .provided(["Local-Build".to_string()])
+      .resolve_report(&interned);
+
+    assert!(report.unresolved.is_empty());
+    assert_eq!(sorted_keys(&report.urls), ["Owner1-ModA-1.0.0.zip"]);
   }
 
   #[test]

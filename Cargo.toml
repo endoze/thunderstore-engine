@@ -106,6 +106,10 @@ name = "profile_portability_end_to_end"
 required-features = ["io"]
 
 [[test]]
+name = "local_package"
+required-features = ["test-support"]
+
+[[test]]
 name = "send"
 required-features = ["io"]
 

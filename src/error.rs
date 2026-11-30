@@ -231,6 +231,29 @@ pub enum Error {
     /// The CRC32 computed over the bytes actually read.
     actual: u32,
   },
+
+  /// A local zip cannot be installed as a package, so nothing was changed.
+  #[error("not a Thunderstore package: {0}")]
+  NotAPackage(NotAPackage),
+}
+
+/// Why a local zip is not a package [`Error::NotAPackage`] can install.
+///
+/// `#[non_exhaustive]`: reasons may be added, so downstream `match`es must
+/// include a wildcard arm.
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotAPackage {
+  /// The zip has no `manifest.json` at its root.
+  #[error("the zip has no manifest.json")]
+  NoManifest,
+  /// The manifest's `name` is empty or has characters other than ASCII
+  /// letters, digits, and `_`, which Thunderstore refuses.
+  #[error("{0:?} is not a valid package name")]
+  InvalidName(String),
+  /// The manifest's `version_number` is not `major.minor.patch`.
+  #[error("{0:?} is not a valid version number")]
+  InvalidVersion(String),
 }
 
 /// Renders `name: reason` pairs as one line, separated by `; `.

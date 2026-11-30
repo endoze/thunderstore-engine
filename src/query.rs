@@ -34,7 +34,8 @@ pub struct OutdatedPackage {
 /// [`Package::latest_version`](crate::models::Package::latest_version) and the
 /// resolver choose, so an update installs what this reports. "Newer" follows
 /// the [`SemVer`] ordering, so a republished older version is never an update.
-/// Packages absent from `index` are never outdated.
+/// Packages absent from `index` are never outdated, and neither is a local
+/// package ([`ProfileMod::local`]), even when the index has its name.
 pub fn outdated(installed: &[ProfileMod], index: &PackageIndex) -> Vec<OutdatedPackage> {
   let by_name: HashMap<&str, usize> = (0..index.len())
     .filter_map(|idx| Some((index.full_name_at(idx)?, idx)))
@@ -42,6 +43,7 @@ pub fn outdated(installed: &[ProfileMod], index: &PackageIndex) -> Vec<OutdatedP
 
   installed
     .iter()
+    .filter(|package| !package.local)
     .filter_map(|package| {
       let &idx = by_name.get(package.name.as_str())?;
       let latest = SemVer::parse(index.latest_version_number_at(idx)?);
@@ -536,6 +538,7 @@ mod tests {
       icon: String::new(),
       online_source: true,
       trusted_package: false,
+      local: false,
     }
   }
 
@@ -889,6 +892,17 @@ mod tests {
         update("Owner3-Behind", "1.2.0", "1.2.1"),
       ]
     );
+  }
+
+  #[test]
+  fn outdated_never_lists_a_local_package_even_when_the_index_has_its_name() {
+    let mut local_build = installed("Owner1-Core", "1.0.0", &[]);
+
+    local_build.local = true;
+
+    let index: PackageIndex = vec![package("Owner1-Core", &["1.0.0", "2.0.0"])].into();
+
+    assert_eq!(outdated(&[local_build], &index), []);
   }
 
   #[test]

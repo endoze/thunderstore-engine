@@ -12,7 +12,7 @@ use std::path::Path;
 /// an untrusted downloaded archive, so this bounds the memory a hostile or corrupt
 /// file can force `from_file` to allocate.
 #[cfg(feature = "io")]
-const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Manifest metadata for an individual mod package.
 ///
@@ -78,7 +78,13 @@ impl Manifest {
     let manifest_content = fs::read_to_string(path)
       .map_err(|e| Error::ManifestParse(format!("Failed to read manifest file: {}", e)))?;
 
-    let cleaned_content = Self::clean_manifest_content(&manifest_content);
+    Self::parse(&manifest_content)
+  }
+
+  /// Parses manifest text read from disk or an archive, cleaned as
+  /// [`from_file`](Self::from_file) describes.
+  pub(crate) fn parse(content: &str) -> Result<Self> {
+    let cleaned_content = Self::clean_manifest_content(content);
 
     serde_json::from_str(&cleaned_content)
       .map_err(|e| Error::ManifestParse(format!("Failed to parse manifest JSON: {}", e)))
