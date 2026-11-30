@@ -32,8 +32,9 @@ be shared across projects.
   registry-based loader-pack handling) plus a recorded file manifest for exact
   uninstall.
 - **`profile`**: r2modman-compatible profiles, covering directory layout, the
-  `mods.yml` model, a per-game package cache, `.r2z` export/import, and
-  computing a `LaunchPlan` that the caller spawns.
+  `mods.yml` model, a per-game package cache, `.r2z` export/import,
+  installing a package from a zip on disk (`profile::local`), and computing a
+  `LaunchPlan` that the caller spawns.
 - **`steam`**: asks a running Steam client whether it can resolve a path, so a
   sandboxed Steam's silent launch failure surfaces before a launch instead of
   only in Steam's own console log.
@@ -98,8 +99,8 @@ archive library, and keeps what does no IO:
   and `profile::launch::prepare_plan_from` (a target's `LaunchFacts`);
 - queries over installed packages: `query::dependants` (every installed
   package that requires a given one, directly or transitively) and
-  `query::outdated` (installed packages the index has a newer version of),
-  with "newer" defined by the total ordering on `profile::modlist::SemVer`;
+  `query::outdated` (installed packages the index has a newer version of,
+  never a local one), with "newer" defined by the total ordering on `profile::modlist::SemVer`;
 - browsing the package index: `query::browse` searches, filters, and sorts
   it into package indices per a `query::BrowseQuery` (r2modman's defaults:
   NSFW and deprecated hidden, community-pinned first, newest update first,

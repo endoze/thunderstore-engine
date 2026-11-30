@@ -1445,8 +1445,9 @@ pub fn disable_mod(profile: &GameProfile, profile_dir: &Path, mod_name: &str) ->
 ///
 /// [`Error::Install`] before anything is touched if the `_state` file names a
 /// destination outside `profile_dir`, or a source that is not a file of the
-/// same name in this mod's own package cache (`.../cache/<mod_name>/...`), so a
-/// tampered or imported record cannot copy any other file into the profile.
+/// same name in this mod's own package cache (`.../cache/<mod_name>/...`) or
+/// local package folder (`.../local/<mod_name>/<version>/...`), so a tampered
+/// or imported record cannot copy any other file into the profile.
 #[cfg(feature = "io")]
 pub fn enable_mod(profile: &GameProfile, profile_dir: &Path, mod_name: &str) -> Result<()> {
   let tracker = read_safe_state_file(profile_dir, mod_name)?;
@@ -1475,7 +1476,8 @@ fn read_safe_state_file(profile_dir: &Path, mod_name: &str) -> Result<Option<Mod
 
 /// Refuses a `_state` source that installing `mod_name` could not have
 /// recorded: anything but an absolute path, with no `..`, inside
-/// `cache/<mod_name>/`, naming a file called what `install_rel` is called.
+/// `cache/<mod_name>/` or `local/<mod_name>/<version>/`, naming a file called
+/// what `install_rel` is called.
 #[cfg(feature = "io")]
 fn ensure_cached_source(mod_name: &str, source: &str, install_rel: &str) -> Result<()> {
   let path = Path::new(source);
@@ -1483,10 +1485,18 @@ fn ensure_cached_source(mod_name: &str, source: &str, install_rel: &str) -> Resu
   let in_own_cache = components
     .windows(2)
     .any(|pair| pair[0].as_os_str() == "cache" && pair[1].as_os_str() == mod_name);
+  let in_own_local = components.windows(4).any(|parts| {
+    parts[0].as_os_str() == "local"
+      && parts[1].as_os_str() == mod_name
+      && parts[2].as_os_str().to_str().is_some_and(is_version_folder)
+  });
   let same_name =
     path.file_name().is_some() && path.file_name() == Path::new(install_rel).file_name();
 
-  if path.is_absolute() && !components.contains(&Component::ParentDir) && in_own_cache && same_name
+  if path.is_absolute()
+    && !components.contains(&Component::ParentDir)
+    && (in_own_cache || in_own_local)
+    && same_name
   {
     return Ok(());
   }
@@ -1494,6 +1504,18 @@ fn ensure_cached_source(mod_name: &str, source: &str, install_rel: &str) -> Resu
   Err(Error::Install(format!(
     "the state record for {mod_name} restores {install_rel} from {source}, which is not in its package cache"
   )))
+}
+
+/// Whether `name` is a `major.minor.patch` folder name, as a local package's
+/// version folder is.
+#[cfg(feature = "io")]
+fn is_version_folder(name: &str) -> bool {
+  let parts: Vec<&str> = name.split('.').collect();
+
+  parts.len() == 3
+    && parts
+      .iter()
+      .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Applies the `.old` rename policy to every file under each namespaced route's
@@ -2786,6 +2808,7 @@ mod tests {
     write(&cached.join("ok.dll"), b"payload");
     write(&cached.join("evil.cfg"), b"imported");
     write(&secret, b"secret");
+    write(&dir.path().join("usr/local/Author-Evil/evil.cfg"), b"other");
 
     for (source, dest) in [
       (secret.clone(), "BepInEx/config/id_rsa"),
@@ -2793,6 +2816,10 @@ mod tests {
       (
         dir.path().join("cache/Other-Mod/1.0.0/ok.dll"),
         "BepInEx/core/ok.dll",
+      ),
+      (
+        dir.path().join("usr/local/Author-Evil/evil.cfg"),
+        "BepInEx/config/evil.cfg",
       ),
     ] {
       let tracker = ModFileTracker {

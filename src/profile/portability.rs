@@ -692,8 +692,10 @@ pub fn extract_configs_in(target_dir: &Path, zip_bytes: &[u8]) -> Result<Vec<Pat
 ///    harmless because disabling renames a mod's files rather than
 ///    rewriting its config.
 ///
-/// **Installs the exported version, not the latest.** A mod or version the
-/// index no longer has fails the import.
+/// **Installs the exported version, not the latest.** A mod the index does not
+/// have at that version, such as one installed from a local zip, is skipped and
+/// listed in [`ImportedMods::unavailable`]. Any other failure fails the import
+/// with [`Error::ImportUnfinished`].
 ///
 /// `cache_base` is the package cache root and must not be `target_dir` — see
 /// [`crate::profile::install_mod_in`]. Returns the identifiers the import
@@ -713,14 +715,23 @@ pub async fn import_r2z_in(
   installed_at_time: u64,
 ) -> Result<ImportedMods> {
   let export = read_export(zip_bytes)?;
+  let recorded = crate::profile::modlist::read(target_dir)?;
 
-  let desired: Vec<String> = export
-    .mods
+  // A local package the target already has at the exported version cannot be
+  // fetched, and fetching it by name would replace it with any Thunderstore
+  // package of that name.
+  let (kept_local, to_install): (Vec<&ExportMod>, Vec<&ExportMod>) =
+    export.mods.iter().partition(|entry| {
+      recorded.iter().any(|mod_entry| {
+        mod_entry.local && mod_entry.name == entry.name && mod_entry.version_number == entry.version
+      })
+    });
+
+  let desired: Vec<String> = to_install
     .iter()
     .map(|entry| format!("{}-{}", entry.name, entry.version))
     .collect();
-  let protect: Vec<String> = export
-    .mods
+  let protect: Vec<String> = to_install
     .iter()
     .filter(|entry| !entry.enabled)
     .map(|entry| entry.name.clone())
@@ -730,14 +741,13 @@ pub async fn import_r2z_in(
   // A mod already recorded at its exported version is skipped rather than
   // reinstalled, so one the export has enabled but the target has disabled
   // would otherwise stay disabled.
-  batch.enable_requested = export
-    .mods
+  batch.enable_requested = to_install
     .iter()
     .filter(|entry| entry.enabled)
     .map(|entry| entry.name.clone())
     .collect();
 
-  let outcome = crate::profile::install_batch(
+  let mut outcome = crate::profile::install_batch(
     target_dir,
     cache_base,
     eco,
@@ -749,15 +759,43 @@ pub async fn import_r2z_in(
   )
   .await?;
 
+  for entry in &kept_local {
+    let current = recorded
+      .iter()
+      .any(|mod_entry| mod_entry.name == entry.name && mod_entry.enabled == entry.enabled);
+
+    if current {
+      outcome.unchanged.push(entry.name.clone());
+    } else {
+      match crate::profile::set_enabled_in(target_dir, eco, game, &entry.name, entry.enabled) {
+        Ok(()) => outcome.unchanged.push(entry.name.clone()),
+        Err(error) => outcome.failed.push((entry.name.clone(), error)),
+      }
+    }
+  }
+
+  outcome.unchanged.sort();
+  outcome.unchanged.dedup();
+
   // Configs are not extracted after a failure, so the import is unfinished.
   // Importing again once the cause is fixed skips the mods already installed
-  // and completes it. A missing exported version is never fixed by a retry
-  // alone, so the message does not promise one will.
-  if !outcome.failed.is_empty() {
+  // and completes it. A mod the index cannot supply is never fixed by a retry,
+  // so it is skipped rather than failing the import, as r2modman lets a user
+  // do.
+  if outcome
+    .failed
+    .iter()
+    .any(|(_, error)| !is_unavailable(error, index))
+  {
     return Err(Error::ImportUnfinished {
       failures: outcome.failed,
     });
   }
+
+  let mut unavailable: Vec<String> = outcome.failed.into_iter().map(|(name, _)| name).collect();
+
+  unavailable.sort();
+  unavailable.dedup();
 
   // Configs are extracted after every install, so an exported per-mod config
   // wins over the package default the install just wrote.
@@ -772,7 +810,37 @@ pub async fn import_r2z_in(
   Ok(ImportedMods {
     installed: outcome.succeeded,
     unchanged: outcome.unchanged,
+    unavailable,
   })
+}
+
+/// Whether an install failed because `index` has no such package or version,
+/// for the package or one of its dependencies. Nothing is downloaded or
+/// installed before either error. A package pinned to two versions the index
+/// has is unresolved too, but is not unavailable.
+#[cfg(feature = "io")]
+fn is_unavailable(error: &Error, index: &crate::models::PackageIndex) -> bool {
+  match error {
+    Error::MissingVersion { .. } => true,
+    Error::UnresolvedDependency { unresolved, .. } => unresolved
+      .iter()
+      .all(|identifier| !index_has(index, identifier)),
+    _ => false,
+  }
+}
+
+/// Whether `index` has `identifier`, an `Owner-Name` or `Owner-Name-Version`.
+#[cfg(feature = "io")]
+fn index_has(index: &crate::models::PackageIndex, identifier: &str) -> bool {
+  let Some(package) = index.find_index_by_full_name(crate::util::full_name_prefix(identifier))
+  else {
+    return false;
+  };
+
+  match crate::util::split_version(identifier) {
+    Some((_, version)) => index.get_version_at(package, version).is_some(),
+    None => true,
+  }
 }
 
 /// What [`import_r2z_in`] and [`import_code_in`] did with each mod the import
@@ -792,6 +860,10 @@ pub struct ImportedMods {
   /// export's enabled state, so a mod listed here may have been enabled or
   /// disabled to match it.
   pub unchanged: Vec<String>,
+  /// Exported `Owner-Name-Version` identifiers skipped because the package
+  /// index does not have them, or a dependency of them, sorted. A mod installed
+  /// from a local zip is one. A caller should tell the user these are missing.
+  pub unavailable: Vec<String>,
 }
 
 /// Imports a shared profile by its Thunderstore code. See [`import_r2z_in`].
@@ -1355,6 +1427,10 @@ pub struct ImportOutcome {
   /// install record. Only ever non-empty for [`ImportSource::R2modmanDir`]; see
   /// [`AdoptedProfile::reinstalled`].
   pub reinstalled: Vec<String>,
+  /// Exported identifiers skipped because the package index does not have
+  /// them. Always empty for [`ImportSource::R2modmanDir`]; see
+  /// [`ImportedMods::unavailable`].
+  pub unavailable: Vec<String>,
 }
 
 /// Imports whatever `source` names into `target_dir`: an r2modman profile
@@ -1406,6 +1482,7 @@ pub async fn import_in(
       installed,
       unchanged: Vec::new(),
       reinstalled: adopted.reinstalled,
+      unavailable: Vec::new(),
     });
   }
 
@@ -1455,6 +1532,7 @@ pub async fn import_in(
     installed: imported.installed,
     unchanged: imported.unchanged,
     reinstalled: Vec::new(),
+    unavailable: imported.unavailable,
   })
 }
 

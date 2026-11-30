@@ -113,10 +113,10 @@ fn export_then_import_round_trips_into_a_new_target() {
   idx.assert();
 }
 
-/// A mod that fails stops an import before its configs are extracted, so the
-/// error has to say the import is unfinished.
+/// A mod the index does not have, such as one installed from a local zip, is
+/// skipped and reported, and the rest of the import still finishes.
 #[test]
-fn a_failed_import_tells_the_user_it_is_unfinished() {
+fn an_import_skips_a_mod_the_index_does_not_have() {
   let mut server = Server::new();
 
   let _dl = server
@@ -160,13 +160,16 @@ fn a_failed_import_tells_the_user_it_is_unfinished() {
   ))
   .unwrap();
 
+  std::fs::create_dir_all(source.join("BepInEx/config")).unwrap();
+  std::fs::write(source.join("BepInEx/config/Cool.cfg"), b"tuned").unwrap();
+
   let r2z = profile::portability::build_r2z_in(&source, "Shared").unwrap();
 
-  // An index without the exported mod makes its install fail.
+  let target = base.path().join("target");
   let empty = thunderstore_engine::models::PackageIndex::from(Vec::new());
-  let error = rt
+  let imported = rt
     .block_on(profile::portability::import_r2z_in(
-      &base.path().join("target"),
+      &target,
       base.path(),
       &eco,
       &empty,
@@ -175,15 +178,21 @@ fn a_failed_import_tells_the_user_it_is_unfinished() {
       &r2z,
       2,
     ))
-    .unwrap_err()
-    .to_string();
+    .unwrap();
 
-  assert!(error.contains("Author-CoolMod"), "{error}");
-  assert!(error.contains("the import is unfinished"), "{error}");
+  assert_eq!(imported.unavailable, ["Author-CoolMod-1.0.0"]);
+  assert!(imported.installed.is_empty());
+  assert!(target.join("BepInEx/config/Cool.cfg").exists());
+  assert!(
+    profile::modlist::read(&target)
+      .unwrap_or_default()
+      .is_empty()
+  );
 }
 
 /// A client showing why an import stopped needs every mod that failed, not
-/// only the first.
+/// only the first. A download failure stops the import, and the error still
+/// names a mod the index does not have.
 #[test]
 fn a_failed_import_names_every_mod_that_failed() {
   let mut server = Server::new();
@@ -222,14 +231,14 @@ fn a_failed_import_names_every_mod_that_failed() {
   let export = profile::portability::export_format_from_mods("Gone", &entries);
   let yaml = profile::portability::export_r2x_to_string(&export).unwrap();
 
-  // An index without either exported mod makes both installs fail.
-  let empty = thunderstore_engine::models::PackageIndex::from(Vec::new());
+  // No download is mocked, so Author-CoolMod fails to download, and the index
+  // has no Other-Mod.
   let error = rt
     .block_on(profile::portability::import_r2z_in(
       &base.path().join("target"),
       base.path(),
       &eco,
-      &empty,
+      &index,
       &client,
       "valheim",
       yaml.as_bytes(),
@@ -244,9 +253,11 @@ fn a_failed_import_names_every_mod_that_failed() {
 
   assert_eq!(failed, ["Author-CoolMod-1.0.0", "Other-Mod-1.0.0"]);
   assert!(
-    failures
-      .iter()
-      .all(|(_, reason)| matches!(reason, Error::UnresolvedDependency { .. })),
+    !matches!(failures[0].1, Error::UnresolvedDependency { .. }),
+    "{error}"
+  );
+  assert!(
+    matches!(failures[1].1, Error::UnresolvedDependency { .. }),
     "{error}"
   );
 
@@ -1658,21 +1669,37 @@ fn export_at(
   version_number: &str,
   enabled: bool,
 ) -> String {
-  let mut version = index
+  export_of(index, &[version_number], enabled)
+}
+
+/// A bare `.r2x` naming `Author-CoolMod` once at each of `version_numbers`.
+fn export_of(
+  index: &thunderstore_engine::models::PackageIndex,
+  version_numbers: &[&str],
+  enabled: bool,
+) -> String {
+  let template = index
     .get_package_by_full_name("Author-CoolMod")
     .unwrap()
     .versions
     .into_iter()
     .find(|v| v.version_number.as_deref() == Some("1.0.0"))
     .unwrap();
+  let entries: Vec<_> = version_numbers
+    .iter()
+    .map(|version_number| {
+      let mut version = template.clone();
 
-  version.version_number = Some(version_number.to_string());
+      version.version_number = Some(version_number.to_string());
 
-  let mut entry = profile::mod_entry_from_version("Author-CoolMod", "Author", &version, 1);
+      let mut entry = profile::mod_entry_from_version("Author-CoolMod", "Author", &version, 1);
 
-  entry.enabled = enabled;
+      entry.enabled = enabled;
 
-  let export = profile::portability::export_format_from_mods("Pinned", &[entry]);
+      entry
+    })
+    .collect();
+  let export = profile::portability::export_format_from_mods("Pinned", &entries);
 
   profile::portability::export_r2x_to_string(&export).unwrap()
 }
@@ -1737,7 +1764,7 @@ fn import_installs_the_exported_version_not_the_latest() {
   assert_eq!(recorded[0].version_number.to_string(), "1.0.0");
 
   let missing = base.path().join("missing");
-  let error = rt
+  let imported = rt
     .block_on(profile::portability::import_r2z_in(
       &missing,
       base.path(),
@@ -1748,24 +1775,19 @@ fn import_installs_the_exported_version_not_the_latest() {
       export_at(&index, "9.9.9", true).as_bytes(),
       2,
     ))
-    .unwrap_err();
+    .unwrap();
 
-  assert!(
-    error
-      .to_string()
-      .contains("Author-CoolMod has no version 9.9.9"),
-    "{error}"
-  );
+  assert_eq!(imported.unavailable, ["Author-CoolMod-9.9.9"]);
   assert!(
     profile::modlist::read(&missing)
       .unwrap_or_default()
       .is_empty()
   );
 
-  // A disabled entry at a missing version reports the missing version, not
-  // that the mod it never installed cannot be disabled.
+  // A disabled entry at a missing version is skipped too, not failed because
+  // the mod it never installed cannot be disabled.
   let missing_disabled = base.path().join("missing-disabled");
-  let error = rt
+  let imported = rt
     .block_on(profile::portability::import_r2z_in(
       &missing_disabled,
       base.path(),
@@ -1776,14 +1798,26 @@ fn import_installs_the_exported_version_not_the_latest() {
       export_at(&index, "9.9.9", false).as_bytes(),
       3,
     ))
+    .unwrap();
+
+  assert_eq!(imported.unavailable, ["Author-CoolMod-9.9.9"]);
+
+  // Two exported versions the index both has conflict; neither is missing, so
+  // the import fails rather than reporting them unavailable.
+  let error = rt
+    .block_on(profile::portability::import_r2z_in(
+      &base.path().join("conflict"),
+      base.path(),
+      &eco,
+      &index,
+      &client,
+      "valheim",
+      export_of(&index, &["1.0.0", "2.0.0"], true).as_bytes(),
+      4,
+    ))
     .unwrap_err();
 
-  assert!(
-    error
-      .to_string()
-      .contains("Author-CoolMod has no version 9.9.9"),
-    "{error}"
-  );
+  assert!(matches!(error, Error::ImportUnfinished { .. }), "{error}");
 
   old_dl.assert();
   new_dl.assert();

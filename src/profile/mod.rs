@@ -51,6 +51,9 @@ pub mod cache;
 pub mod launch;
 /// Directory layout and profile lifecycle (named r2modman profiles; client mode).
 pub mod layout;
+/// Read and install a package from a zip on disk instead of from Thunderstore.
+#[cfg(feature = "io")]
+pub mod local;
 /// The `mods.yml` model and its read/write.
 pub mod modlist;
 /// `.r2z` export/import and Thunderstore profile codes.
@@ -128,6 +131,7 @@ pub fn mod_entry_from_version(
     icon: version.icon.clone().unwrap_or_default(),
     online_source: true,
     trusted_package: false,
+    local: false,
   }
 }
 
@@ -361,7 +365,31 @@ fn install_extracted_reporting(
   installed_at_time: u64,
   on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<()> {
+  install_entry_reporting(
+    target_dir,
+    eco,
+    game,
+    mod_entry_from_version(full_name, owner, version, installed_at_time),
+    extracted_dir,
+    archive,
+    on_progress,
+  )
+}
+
+/// [`install_extracted_in`] for a package whose `mods.yml` entry is already
+/// built, which a local package's is.
+#[cfg(feature = "io")]
+pub(crate) fn install_entry_reporting(
+  target_dir: &Path,
+  eco: &Ecosystem,
+  game: &str,
+  entry: ProfileMod,
+  extracted_dir: &Path,
+  archive: Option<&Path>,
+  on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
   let game_profile = eco.require_profile(game)?;
+  let full_name = entry.name.as_str();
 
   let plan = plan_install(eco, game_profile, full_name, extracted_dir, archive)?;
 
@@ -381,10 +409,7 @@ fn install_extracted_reporting(
 
   let mut mods = modlist::read(target_dir)?;
 
-  modlist::upsert(
-    &mut mods,
-    mod_entry_from_version(full_name, owner, version, installed_at_time),
-  );
+  modlist::upsert(&mut mods, entry);
 
   modlist::write(target_dir, &mods)
 }
@@ -795,8 +820,16 @@ async fn install_one(
   installed_at_time: u64,
   operation: &Operation,
 ) -> Result<ClosureOutcome> {
+  let recorded = modlist::read(target_dir)?;
+  let requested = crate::util::full_name_prefix(full_name);
   let resolution = DependencyGraph::new(vec![full_name.to_string()])
     .pins(pins.iter().cloned())
+    .provided(
+      recorded
+        .iter()
+        .filter(|entry| entry.local && entry.name != requested)
+        .map(|entry| entry.name.clone()),
+    )
     .resolve_report(index);
 
   // A pinned version the package does not publish stops resolution before any
@@ -818,8 +851,7 @@ async fn install_one(
     });
   }
 
-  let recorded = modlist::read(target_dir)?;
-  let forced = force.then(|| crate::util::full_name_prefix(full_name));
+  let forced = force.then_some(requested);
   let downloads = client.cache_dir().join("downloads");
   let mut urls = HashMap::new();
   let mut unchanged = Vec::new();
@@ -834,15 +866,16 @@ async fn install_one(
         .iter()
         .find(|entry| entry.name == pkg_full_name && entry.version_number == version)
         .is_some_and(|entry| {
-          recorded_files_present(
-            target_dir,
-            cache_base,
-            eco,
-            game,
-            entry,
-            &version_str,
-            &downloads.join(&filename),
-          )
+          !entry.local
+            && recorded_files_present(
+              target_dir,
+              cache_base,
+              eco,
+              game,
+              entry,
+              &version_str,
+              &downloads.join(&filename),
+            )
         });
 
     if current {
@@ -2539,6 +2572,7 @@ mod tests {
       icon: String::new(),
       online_source: false,
       trusted_package: false,
+      local: false,
     }
   }
 

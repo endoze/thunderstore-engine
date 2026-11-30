@@ -155,6 +155,8 @@ pub struct ProfileMod {
   #[serde(skip)]
   pub icon: String,
   /// Whether the mod came from Thunderstore rather than a local import.
+  /// r2modman writes `false` for packages it installed from Thunderstore, so
+  /// this cannot tell a local package apart; [`local`](Self::local) does.
   #[serde(default)]
   pub online_source: bool,
   /// Absent from the `mods.yml` that installed r2modmanPlus versions actually
@@ -168,6 +170,11 @@ pub struct ProfileMod {
   /// is also the conservative reading of "is this package trusted".
   #[serde(default)]
   pub trusted_package: bool,
+  /// Whether the mod was installed from a zip on disk (`local::install_in`)
+  /// rather than downloaded. Updates skip a local package, and a dependency on its name is
+  /// met by it. Written only when `true`; r2modman does not know the key.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub local: bool,
 }
 
 /// The `mods.yml` filename within a profile directory.
@@ -276,6 +283,7 @@ mod tests {
       icon: String::new(),
       online_source: false,
       trusted_package: false,
+      local: false,
     }
   }
 
@@ -503,6 +511,40 @@ mod tests {
     assert_eq!(mods[0].installed_at_time, 0);
     assert!(!mods[0].online_source);
     assert!(mods[0].dependencies.is_empty());
+  }
+
+  /// r2modman writes `onlineSource: false` for packages it installed from
+  /// Thunderstore (see the entry above), so the local mark is a key of its own,
+  /// written only when set so r2modman-shaped files stay as they were.
+  #[test]
+  fn only_a_local_entry_writes_the_local_key() {
+    let yaml = r#"- name: Owner-Remote
+  versionNumber:
+    major: 1
+    minor: 0
+    patch: 0
+  onlineSource: false
+- name: Local-Build
+  versionNumber:
+    major: 1
+    minor: 0
+    patch: 0
+  local: true
+"#;
+
+    let mods: Vec<ProfileMod> = serde_yaml_ng::from_str(yaml).unwrap();
+
+    assert!(!mods[0].local);
+    assert!(mods[1].local);
+
+    let written: Vec<serde_yaml_ng::Value> =
+      serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&mods).unwrap()).unwrap();
+
+    assert_eq!(written[0].get("local"), None);
+    assert_eq!(
+      written[1].get("local"),
+      Some(&serde_yaml_ng::Value::Bool(true))
+    );
   }
 
   #[test]
