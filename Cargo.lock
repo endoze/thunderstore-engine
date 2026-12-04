@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "thunderstore-engine"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64",
  "crc32fast",
