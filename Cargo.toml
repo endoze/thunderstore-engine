@@ -143,3 +143,9 @@ lto = "thin"
 # no Unix build ever sees it.
 [target."cfg(windows)".dependencies]
 windows-registry = { version = "0.6.1", optional = true }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
