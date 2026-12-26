@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.5](https://github.com/endoze/thunderstore-engine/compare/v0.5.4...v0.5.5) - 2026-12-26
+
+### Other
+
+- trim debug info in the dev profile
+
 ## [0.5.2](https://github.com/endoze/thunderstore-engine/compare/v0.5.1...v0.5.2) - 2026-11-30
 
 ### Added
